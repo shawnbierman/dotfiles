@@ -1,0 +1,73 @@
+#!/usr/bin/env bash
+# dev: open a tmux session with one window per project, each running `sbx run claude`.
+#
+#   dev                     open (or reattach to) the default projects
+#   dev gus StepWatcher     open specific projects (names under ~/code, or full paths)
+#   dev -k                  kill the session
+#
+# Session name defaults to "dev"; override with DEV_SESSION=name.
+set -euo pipefail
+
+SESSION="${DEV_SESSION:-dev}"
+CODE_DIR="$HOME/code"
+CMD="sbx run claude"
+
+DEFAULT_PROJECTS=(
+  Lattercast
+  gus
+  lattercast-go
+)
+
+die() { echo "dev: $*" >&2; exit 1; }
+
+attach() {
+  if [[ -n "${TMUX:-}" ]]; then
+    tmux switch-client -t "$SESSION"
+  else
+    tmux attach-session -t "$SESSION"
+  fi
+}
+
+command -v tmux >/dev/null || die "tmux not installed (brew install tmux)"
+
+if [[ "${1:-}" == "-k" ]]; then
+  tmux kill-session -t "$SESSION" 2>/dev/null && echo "dev: killed $SESSION" || echo "dev: no session $SESSION"
+  exit 0
+fi
+
+# Already running: just reattach.
+if tmux has-session -t "$SESSION" 2>/dev/null; then
+  attach
+  exit 0
+fi
+
+command -v sbx >/dev/null || die "sbx not found on PATH"
+
+# Resolve every project before creating anything, so a typo doesn't leave a half-built session.
+(( $# )) && projects=("$@") || projects=("${DEFAULT_PROJECTS[@]}")
+dirs=()
+for p in "${projects[@]}"; do
+  if [[ -d "$p" ]]; then
+    dirs+=("$(cd "$p" && pwd)")
+  elif [[ -d "$CODE_DIR/$p" ]]; then
+    dirs+=("$CODE_DIR/$p")
+  else
+    die "no such project: $p"
+  fi
+done
+
+first=""
+for dir in "${dirs[@]}"; do
+  name="$(basename "$dir")"
+  if [[ -z "$first" ]]; then
+    wid="$(tmux new-session -d -P -F '#{window_id}' -s "$SESSION" -n "$name" -c "$dir")"
+    first="$wid"
+  else
+    wid="$(tmux new-window -d -P -F '#{window_id}' -t "$SESSION:" -n "$name" -c "$dir")"
+  fi
+  # send-keys (not a window command) so you land in a shell when claude exits.
+  tmux send-keys -t "$wid" "$CMD" Enter
+done
+
+tmux select-window -t "$first"
+attach
